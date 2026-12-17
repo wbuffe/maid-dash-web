@@ -1,0 +1,682 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0">
+		<title>Maid Dash</title>
+		<style>
+/* Maid Dash web shell. Custom HTML shell for the Godot 4.4 Web export
+   (export preset: html/custom_html_shell = res://web/shell.html, html/canvas_resize_policy = 0).
+   Plan: web-size-and-viewport-plan.md section 3. The shell, not the engine, sets the canvas
+   backing store (canvas.width/height) and CSS size. */
+html, body {
+	margin: 0;
+	padding: 0;
+	border: 0;
+	height: 100%;
+	overflow: hidden;
+	overscroll-behavior: none;
+	touch-action: none;
+	background-color: #0e0c0b;
+	color: white;
+}
+
+body.touch, body.touch #app {
+	background-color: black;
+}
+
+#app {
+	position: fixed;
+	left: 0;
+	top: 0;
+	right: 0;
+	bottom: 0;
+	background-color: #0e0c0b;
+	overflow: hidden;
+}
+
+#stage {
+	position: absolute;
+	left: 0;
+	top: 0;
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
+	background-color: black;
+}
+
+#stage.round {
+	border-radius: 12px;
+	box-shadow: 0 8px 40px rgba(0, 0, 0, 0.6);
+}
+
+#canvas {
+	display: block;
+	position: absolute;
+	left: 0;
+	top: 0;
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+#canvas:focus {
+	outline: none;
+}
+
+#status, #status-splash, #status-progress, #status-percent {
+	position: absolute;
+	left: 0;
+	right: 0;
+}
+
+#status, #status-splash {
+	top: 0;
+	bottom: 0;
+}
+
+#status {
+	background-color: #242424;
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	align-items: center;
+	visibility: hidden;
+}
+
+#status-splash {
+	max-height: 100%;
+	max-width: 100%;
+	margin: auto;
+}
+
+#status-splash.show-image--false {
+	display: none;
+}
+
+#status-splash.fullsize--true {
+	height: 100%;
+	width: 100%;
+	object-fit: contain;
+}
+
+#status-splash.use-filter--false {
+	image-rendering: pixelated;
+}
+
+#status-progress, #status-percent, #status-notice {
+	display: none;
+}
+
+#status-progress {
+	bottom: 10%;
+	width: 50%;
+	margin: 0 auto;
+}
+
+#status-percent {
+	bottom: calc(10% + 22px);
+	text-align: center;
+	font-family: 'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', 'Noto Sans', Arial, sans-serif;
+	font-size: 15px;
+	letter-spacing: 0.08em;
+	color: #f3ece3;
+	text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+}
+
+#status-notice {
+	background-color: #5b3943;
+	border-radius: 0.5rem;
+	border: 1px solid #9b3943;
+	color: #e0e0e0;
+	font-family: 'Noto Sans', 'Droid Sans', Arial, sans-serif;
+	line-height: 1.3;
+	margin: 0 2rem;
+	overflow: hidden;
+	padding: 1rem;
+	text-align: center;
+	z-index: 1;
+}
+
+/* Desktop view controls: bottom-right of the window, outside the stage when there is a margin. */
+#view-controls {
+	position: absolute;
+	right: 10px;
+	bottom: 10px;
+	display: none;
+	gap: 4px;
+	opacity: 0.5;
+	transition: opacity 0.15s;
+	z-index: 5;
+	-webkit-user-select: none;
+	user-select: none;
+}
+
+body.ready:not(.touch) #view-controls {
+	display: flex;
+}
+
+#view-controls:hover, #view-controls.near {
+	opacity: 1;
+}
+
+#view-controls.flush {
+	opacity: 0;
+}
+
+#view-controls.flush:hover, #view-controls.flush.near {
+	opacity: 1;
+}
+
+#view-controls button {
+	width: 28px;
+	height: 28px;
+	padding: 0;
+	border: 1px solid rgba(243, 236, 227, 0.35);
+	border-radius: 6px;
+	background: rgba(14, 12, 11, 0.75);
+	color: #f3ece3;
+	font: 600 12px/1 'Noto Sans', Arial, sans-serif;
+	cursor: pointer;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+}
+
+#view-controls button svg {
+	width: 16px;
+	height: 16px;
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 1.6;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+
+#view-controls button[aria-pressed="true"] {
+	background: rgba(243, 236, 227, 0.9);
+	color: #0e0c0b;
+}
+
+#view-controls button:disabled {
+	opacity: 0.35;
+	cursor: not-allowed;
+}
+
+#view-controls button[hidden] {
+	display: none;
+}
+
+#view-debug {
+	display: none;
+	position: absolute;
+	left: 6px;
+	bottom: 6px;
+	z-index: 6;
+	padding: 4px 6px;
+	background: rgba(0, 0, 0, 0.7);
+	color: #9fe8a3;
+	font: 11px/1.3 monospace;
+	white-space: pre;
+	pointer-events: none;
+}
+
+body.debug #view-debug {
+	display: block;
+}
+		</style>
+		<link id="-gd-engine-icon" rel="icon" type="image/png" href="index.icon.png" />
+<link rel="apple-touch-icon" href="index.apple-touch-icon.png"/>
+
+	</head>
+	<body>
+		<div id="app">
+			<div id="stage">
+				<canvas id="canvas" tabindex="0">
+					Your browser does not support the canvas tag.
+				</canvas>
+
+				<div id="status">
+					<img id="status-splash" class="show-image--true fullsize--true use-filter--true" src="index.png" alt="">
+					<div id="status-percent" aria-live="polite">載入中 0%</div>
+					<progress id="status-progress" value="0" max="100"></progress>
+					<div id="status-notice"></div>
+				</div>
+			</div>
+
+			<div id="view-controls" role="group" aria-label="顯示模式">
+				<button type="button" id="view-fit" data-mode="fit" aria-pressed="true" title="適合視窗（預設）" aria-label="適合視窗">
+					<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4"/></svg>
+				</button>
+				<button type="button" id="view-1x" data-mode="1x" aria-pressed="false" title="1×（1280×720）" aria-label="1 倍大小，1280×720">1×</button>
+				<button type="button" id="view-full" data-mode="full" aria-pressed="false" title="全螢幕（F）。全螢幕中第一次按 Esc 只會離開全螢幕，不會暫停。" aria-label="全螢幕">
+					<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h5M2 2v5M14 14H9M14 14V9M14 2H9M14 2v5M2 14h5M2 14V9"/></svg>
+				</button>
+			</div>
+			<div id="view-debug"></div>
+		</div>
+
+		<noscript>
+			Your browser does not support JavaScript.
+		</noscript>
+
+		<script src="index.js"></script>
+		<script>
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":0,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":5963920,"index.wasm":43699190},"focusCanvas":true,"gdextensionLibs":[]};
+const GODOT_THREADS_ENABLED = false;
+const engine = new Engine(GODOT_CONFIG);
+
+(function () {
+	'use strict';
+
+	// ---- viewport / stage -------------------------------------------------------------------
+	const STAGE_MAX_W = 1600;
+	const STAGE_MAX_H = 1200;
+	const ONE_X_W = 1280;
+	const ONE_X_H = 720;
+	const ASPECT = 16 / 9;
+	const MAX_DPR = 2;
+	const MAX_BACKING_PIXELS = 3200 * 1800; // 5.76 MP
+	const FLUSH_MARGIN = 32;
+	const THROTTLE_MS = 100;
+	const STORAGE_KEY = 'maiddash.view';
+
+	const app = document.getElementById('app');
+	const stage = document.getElementById('stage');
+	const canvas = document.getElementById('canvas');
+	const controls = document.getElementById('view-controls');
+	const debugBox = document.getElementById('view-debug');
+	const buttons = {
+		fit: document.getElementById('view-fit'),
+		'1x': document.getElementById('view-1x'),
+		full: document.getElementById('view-full'),
+	};
+	const coarseQuery = window.matchMedia('(pointer: coarse)');
+	const debug = /[?&]debug=1(&|$)/.test(window.location.search);
+
+	if (GODOT_CONFIG['canvasResizePolicy'] !== 0) {
+		console.warn('canvasResizePolicy should be 0 (export preset html/canvas_resize_policy); the shell sets the canvas size itself.');
+	}
+
+	// localStorage can throw (sandboxed iframe, blocked storage): fall back to memory.
+	let memoryValue = null;
+	function loadView() {
+		let raw = memoryValue;
+		try {
+			raw = window.localStorage.getItem(STORAGE_KEY);
+		} catch (err) {
+			raw = memoryValue;
+		}
+		let parsed = {};
+		try {
+			parsed = raw ? JSON.parse(raw) : {};
+		} catch (err) {
+			parsed = {};
+		}
+		// "full" cannot be restored without a user gesture: come back in the windowed mode used before it.
+		const windowed = parsed.mode === 'full' ? parsed.prev : parsed.mode;
+		const mode = windowed === '1x' ? '1x' : 'fit';
+		return { mode: mode };
+	}
+	function saveView() {
+		const value = JSON.stringify({ mode: isFullscreen() ? 'full' : view.mode, prev: view.mode });
+		memoryValue = value;
+		try {
+			window.localStorage.setItem(STORAGE_KEY, value);
+		} catch (err) {
+			// kept in memory only
+		}
+	}
+
+	const view = loadView();
+	let ready = false;
+	let failed = false;
+	let last = null;
+
+	function fullscreenElement() {
+		return document.fullscreenElement || document.webkitFullscreenElement || null;
+	}
+	function isFullscreen() {
+		return fullscreenElement() === app;
+	}
+	function fullscreenAvailable() {
+		return !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+	}
+	function isTouchMode() {
+		return coarseQuery.matches;
+	}
+
+	function fitAspect(winW, winH) {
+		// Wider than 16:9 -> clamp to 16:9 (pillarbox). Taller windows keep their shape.
+		if (winW / winH > ASPECT) {
+			return [winH * ASPECT, winH];
+		}
+		return [winW, winH];
+	}
+
+	function computeStage() {
+		const winW = Math.max(1, window.innerWidth);
+		const winH = Math.max(1, window.innerHeight);
+		const rawDpr = window.devicePixelRatio || 1;
+		if (isTouchMode()) {
+			// Phones and tablets: exactly the old canvasResizePolicy=2 behaviour.
+			return {
+				touch: true, mode: 'touch', winW, winH,
+				cssW: winW, cssH: winH, cssWText: winW + 'px', cssHText: winH + 'px',
+				left: 0, top: 0, backW: Math.trunc(winW * rawDpr), backH: Math.trunc(winH * rawDpr),
+				dprEff: rawDpr, round: false, flush: true,
+			};
+		}
+		const fullscreen = isFullscreen();
+		let mode = fullscreen ? 'full' : view.mode;
+		let w;
+		let h;
+		let tiny = false;
+		if (!fullscreen && (winW < 640 || winH < 360)) {
+			tiny = true;
+			w = winW;
+			h = winH;
+		} else if (mode === '1x' && !fullscreen) {
+			if (winW >= ONE_X_W && winH >= ONE_X_H) {
+				w = ONE_X_W;
+				h = ONE_X_H;
+			} else {
+				mode = 'fit'; // does not fit: the 1x button is greyed out, nothing shrinks silently
+			}
+		}
+		if (w === undefined) {
+			[w, h] = fitAspect(winW, winH);
+			if (mode !== 'full') {
+				const k = Math.min(1, STAGE_MAX_W / w, STAGE_MAX_H / h);
+				w *= k;
+				h *= k;
+			}
+		}
+		w = Math.max(1, Math.round(w));
+		h = Math.max(1, Math.round(h));
+		let dprEff = Math.min(rawDpr, MAX_DPR);
+		if (w * h * dprEff * dprEff > MAX_BACKING_PIXELS) {
+			dprEff = Math.sqrt(MAX_BACKING_PIXELS / (w * h));
+		}
+		const flush = tiny || fullscreen || (winW - w) < FLUSH_MARGIN || (winH - h) < FLUSH_MARGIN;
+		return {
+			touch: false, mode: tiny ? 'fit' : mode, winW, winH,
+			cssW: w, cssH: h, cssWText: w + 'px', cssHText: h + 'px',
+			left: Math.round((winW - w) / 2), top: Math.round((winH - h) / 2),
+			backW: Math.max(1, Math.round(w * dprEff)), backH: Math.max(1, Math.round(h * dprEff)),
+			dprEff, round: !flush, flush,
+		};
+	}
+
+	function applyStage() {
+		const s = computeStage();
+		last = s;
+		stage.style.left = s.left + 'px';
+		stage.style.top = s.top + 'px';
+		stage.style.width = s.cssWText;
+		stage.style.height = s.cssHText;
+		stage.classList.toggle('round', s.round);
+		canvas.style.width = s.cssWText;
+		canvas.style.height = s.cssHText;
+		// Assigning canvas.width/height clears the canvas, so only do it when the value changes.
+		if (canvas.width !== s.backW) {
+			canvas.width = s.backW;
+		}
+		if (canvas.height !== s.backH) {
+			canvas.height = s.backH;
+		}
+		document.body.classList.toggle('touch', s.touch);
+		controls.classList.toggle('flush', s.flush);
+		updateControls(s);
+		updateDebug();
+	}
+
+	function updateControls(s) {
+		const fullscreen = isFullscreen();
+		const oneXFits = s.winW >= ONE_X_W && s.winH >= ONE_X_H;
+		buttons.fit.setAttribute('aria-pressed', String(!fullscreen && s.mode === 'fit'));
+		buttons['1x'].setAttribute('aria-pressed', String(!fullscreen && s.mode === '1x'));
+		buttons.full.setAttribute('aria-pressed', String(fullscreen));
+		buttons['1x'].disabled = !oneXFits && !fullscreen;
+		buttons['1x'].title = oneXFits || fullscreen ? '1×（1280×720）' : '視窗放不下 1280×720（請放大視窗）';
+		buttons.full.hidden = !fullscreenAvailable();
+	}
+
+	// ---- throttled re-layout ----------------------------------------------------------------
+	let lastRun = 0;
+	let timer = 0;
+	function schedule() {
+		const now = performance.now();
+		if (now - lastRun >= THROTTLE_MS && !timer) {
+			lastRun = now;
+			applyStage();
+			return;
+		}
+		if (!timer) {
+			timer = window.setTimeout(function () {
+				timer = 0;
+				lastRun = performance.now();
+				applyStage();
+			}, Math.max(0, THROTTLE_MS - (now - lastRun)));
+		}
+	}
+
+	function watchDpr() {
+		const query = window.matchMedia('(resolution: ' + (window.devicePixelRatio || 1) + 'dppx)');
+		const onChange = function () {
+			query.removeEventListener('change', onChange);
+			schedule();
+			watchDpr();
+		};
+		query.addEventListener('change', onChange);
+	}
+
+	// ---- mode switching ---------------------------------------------------------------------
+	function setWindowedMode(mode) {
+		view.mode = mode;
+		saveView();
+		applyStage();
+	}
+
+	function toggleFullscreen() {
+		if (!ready || failed || isTouchMode() || !fullscreenAvailable()) {
+			return;
+		}
+		if (isFullscreen()) {
+			const exit = document.exitFullscreen || document.webkitExitFullscreen;
+			try {
+				const p = exit.call(document);
+				if (p && p.catch) {
+					p.catch(function () {});
+				}
+			} catch (err) {
+				// ignore
+			}
+		} else {
+			const request = app.requestFullscreen || app.webkitRequestFullscreen;
+			try {
+				const p = request.call(app);
+				if (p && p.catch) {
+					p.catch(function (err) {
+						console.warn('Fullscreen request was rejected:', err);
+					});
+				}
+			} catch (err) {
+				console.warn('Fullscreen request failed:', err);
+			}
+		}
+	}
+
+	function onFullscreenChange() {
+		saveView();
+		applyStage();
+		// Browsers report the new window size a moment later: lay out again after the resize events.
+		schedule();
+		window.setTimeout(schedule, 150);
+		canvas.focus();
+	}
+
+	function wireControls() {
+		Object.keys(buttons).forEach(function (key) {
+			const button = buttons[key];
+			// Do not steal keyboard focus from the game canvas.
+			button.addEventListener('mousedown', function (event) { event.preventDefault(); });
+			button.addEventListener('click', function () {
+				if (key === 'full') {
+					toggleFullscreen();
+				} else if (!button.disabled) {
+					if (isFullscreen()) {
+						toggleFullscreen();
+					}
+					setWindowedMode(key);
+				}
+				canvas.focus();
+			});
+		});
+		window.addEventListener('keydown', function (event) {
+			if ((event.key === 'f' || event.key === 'F') && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat) {
+				if (ready && !failed && !isTouchMode() && fullscreenAvailable()) {
+					event.preventDefault();
+					toggleFullscreen();
+				}
+			}
+		}, true);
+		// Bottom-right 80x80 px zone makes the controls appear when the stage fills the window.
+		window.addEventListener('pointermove', function (event) {
+			const near = event.clientX > window.innerWidth - 80 && event.clientY > window.innerHeight - 80;
+			controls.classList.toggle('near', near);
+		}, { passive: true });
+	}
+
+	// ---- ?debug=1 overlay -------------------------------------------------------------------
+	const pointer = { x: NaN, y: NaN, lx: NaN, ly: NaN };
+	function logicalFromEvent(event) {
+		const rect = canvas.getBoundingClientRect();
+		const bx = (event.clientX - rect.left) * (canvas.width / rect.width);
+		const by = (event.clientY - rect.top) * (canvas.height / rect.height);
+		// project.godot: base 1280x720, stretch canvas_items, aspect expand
+		const scale = Math.min(canvas.width / 1280, canvas.height / 720);
+		return [bx / scale, by / scale];
+	}
+	function updateDebug() {
+		if (!debug || !last) {
+			return;
+		}
+		debugBox.textContent =
+			'mode ' + last.mode + (isFullscreen() ? ' (fullscreen)' : '') + '\n' +
+			'stage ' + last.cssW + 'x' + last.cssH + ' css @' + last.left + ',' + last.top + '\n' +
+			'canvas ' + canvas.width + 'x' + canvas.height + '  dprEff ' + last.dprEff.toFixed(3) + '  dpr ' + (window.devicePixelRatio || 1) + '\n' +
+			'window ' + last.winW + 'x' + last.winH + (last.touch ? '  touch' : '') + '\n' +
+			'pointer logical ' + (isNaN(pointer.lx) ? '-' : pointer.lx.toFixed(2) + ', ' + pointer.ly.toFixed(2));
+	}
+	if (debug) {
+		document.body.classList.add('debug');
+		['pointerdown', 'pointermove'].forEach(function (type) {
+			window.addEventListener(type, function (event) {
+				const logical = logicalFromEvent(event);
+				pointer.lx = logical[0];
+				pointer.ly = logical[1];
+				window.__maidDashPointer = { logicalX: logical[0], logicalY: logical[1] };
+				updateDebug();
+			}, { passive: true, capture: true });
+		});
+	}
+
+	// ---- loading UI -------------------------------------------------------------------------
+	const statusOverlay = document.getElementById('status');
+	const statusProgress = document.getElementById('status-progress');
+	const statusPercent = document.getElementById('status-percent');
+	const statusNotice = document.getElementById('status-notice');
+
+	let initializing = true;
+	let statusMode = '';
+	let shownPercent = 0;
+
+	function setStatusMode(mode) {
+		if (statusMode === mode || !initializing) {
+			return;
+		}
+		if (mode === 'hidden') {
+			statusOverlay.remove();
+			initializing = false;
+			ready = true;
+			document.body.classList.add('ready');
+			applyStage();
+			return;
+		}
+		statusOverlay.style.visibility = 'visible';
+		statusProgress.style.display = mode === 'progress' ? 'block' : 'none';
+		statusPercent.style.display = mode === 'progress' ? 'block' : 'none';
+		statusNotice.style.display = mode === 'notice' ? 'block' : 'none';
+		statusMode = mode;
+	}
+
+	function setPercent(value) {
+		// Percent of decompressed bytes (engine file sizes from GODOT_CONFIG.fileSizes); never goes backwards.
+		const percent = Math.max(shownPercent, Math.min(100, Math.floor(value)));
+		shownPercent = percent;
+		statusProgress.value = percent;
+		statusPercent.textContent = '載入中 ' + percent + '%';
+	}
+
+	function setStatusNotice(text) {
+		while (statusNotice.lastChild) {
+			statusNotice.removeChild(statusNotice.lastChild);
+		}
+		const lines = text.split('\n');
+		lines.forEach((line) => {
+			statusNotice.appendChild(document.createTextNode(line));
+			statusNotice.appendChild(document.createElement('br'));
+		});
+	}
+
+	function displayFailureNotice(err) {
+		console.error(err);
+		failed = true;
+		if (err instanceof Error) {
+			setStatusNotice(err.message);
+		} else if (typeof err === 'string') {
+			setStatusNotice(err);
+		} else {
+			setStatusNotice('An unknown error occurred.');
+		}
+		setStatusMode('notice');
+		initializing = false;
+		document.body.classList.remove('ready');
+	}
+
+	// ---- boot -------------------------------------------------------------------------------
+	wireControls();
+	window.addEventListener('resize', schedule);
+	document.addEventListener('fullscreenchange', onFullscreenChange);
+	document.addEventListener('webkitfullscreenchange', onFullscreenChange);
+	coarseQuery.addEventListener('change', schedule);
+	watchDpr();
+	applyStage(); // must run before engine.startGame, otherwise the canvas starts at 300x150
+
+	const missing = Engine.getMissingFeatures({
+		threads: GODOT_THREADS_ENABLED,
+	});
+
+	if (missing.length !== 0) {
+		const missingMsg = 'Error\nThe following features required to run Godot projects on the Web are missing:\n';
+		displayFailureNotice(missingMsg + missing.join('\n'));
+	} else {
+		setStatusMode('progress');
+		setPercent(0);
+		engine.startGame({
+			'onProgress': function (current, total) {
+				if (current > 0 && total > 0) {
+					setPercent(current / total * 100);
+				}
+			},
+		}).then(() => {
+			setPercent(100);
+			setStatusMode('hidden');
+		}, displayFailureNotice);
+	}
+}());
+		</script>
+	</body>
+</html>
+
