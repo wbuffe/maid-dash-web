@@ -6,7 +6,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <link rel="icon" href="data:,">
-<title>女僕疾走：逃掉壓力（試作原型）</title>
+<title>女僕疾走：反擊壓力（試作原型 v2）</title>
 <style>
 @font-face { font-family: "MaidDash"; src: url("assets/game-font.ttf") format("truetype"); }
 html, body { margin: 0; height: 100%; background: #0b0a10; overflow: hidden; font-family: "MaidDash", "Noto Sans CJK TC", sans-serif;
@@ -70,10 +70,13 @@ const CARDS = [
   { id: "double", name: "二段跳",   tag: "逃", desc: "在空中可以再跳一次，\n來不及起跳時還有救。" },
   { id: "graze",  name: "貼身閃避", tag: "逃", desc: "擦身閃過障礙時，\n反擊槽多充一大截。" },
   { id: "thick",  name: "厚底鞋",   tag: "撐", desc: "撞到障礙時，\n壓力增加得比較少。" },
-  { id: "charge", name: "蓄勢",     tag: "反擊", desc: "反擊槽充能加快，\n更快能出手反擊。" },
-  { id: "combo",  name: "連閃",     tag: "反擊", desc: "連續成功閃避，\n充能越來越多。" },
-  { id: "blast",  name: "大爆裂",   tag: "反擊", desc: "反擊範圍更大，\n清空前方所有障礙。" },
-  { id: "push",   name: "回推",     tag: "反擊", desc: "反擊後把身後的\n壓力推得更遠。" },
+  { id: "salvo",  name: "連發齊射", tag: "反擊", desc: "每次反擊多發 2 枚飛彈，\n回頭轟得更猛。" },
+  { id: "floatm", name: "浮游飛彈", tag: "反擊", desc: "每閃避 2 個障礙，\n身邊多掛 1 枚待發飛彈。" },
+  { id: "breaker", name: "破盾專家", tag: "反擊", desc: "對黑影傷害 +60%，\n破盾時壓力直接歸零。" },
+  { id: "stun",   name: "震撼彈",   tag: "反擊", desc: "命中時黑影停追更久，\n每發還讓黑影追速微降。" },
+  { id: "chain",  name: "連鎖震波", tag: "反擊", desc: "前方震波範圍加大，\n清掉更多眼前障礙。" },
+  { id: "intercept", name: "自動攔截", tag: "反擊", desc: "連續閃避 4 次，\n自動往後射出小型飛彈削血。" },
+  { id: "despair", name: "背水反打", tag: "反擊", desc: "壓力超過 60% 時充能加倍、\n飛彈傷害 +50%。" },
 ];
 const SEGMENTS = 5;
 const SEG_TIME = 24;
@@ -85,6 +88,11 @@ const G = {
   player: null, obstacles: [], gems: [], particles: [], floats: [], missiles: [], blasts: [],
   pressure: 20, meter: 0,
   combo: 0, maxCombo: 0,
+  // v2 counterattack state
+  standby: 0, standbyProg: 0, dodgeProg: 0, speedCut: 0,
+  shieldSeg: 0, shieldHp: 0, shieldMax: 0, shieldBroken: false, shieldRegen: 0,
+  coreHp: 0, coreMax: 0, shadowStun: 0, shadowHit: 0, shadowGone: 0,
+  waves: [], shards: [], hitstop: 0, endDelay: 0, pendingEnd: "", draftGuard: 0, cid: 0,
   deck: [], offer: [],
   stats: null,
   shake: 0, flash: 0, slowmo: 0, hitFlash: 0,
@@ -95,7 +103,7 @@ const G = {
 function freshPlayer() {
   return { y: 0, vy: 0, onGround: true, sliding: 0, slideHeld: false, airJumps: 0, hurt: 0, invuln: 0, anim: 0 };
 }
-function freshStats() { return { dodged: 0, hits: 0, bursts: 0, cleared: 0, gems: 0, time: 0, grazes: 0 }; }
+function freshStats() { return { dodged: 0, hits: 0, bursts: 0, cleared: 0, gems: 0, time: 0, grazes: 0, missileHits: 0, shieldBreaks: 0, damage: 0, autoShots: 0 }; }
 function has(id) { return G.deck.includes(id); }
 
 function startRun() {
@@ -103,9 +111,139 @@ function startRun() {
     scene: "run", t: 0, dist: 0, seg: 0, segT: 0, countdown: 1.2,
     obstacles: [], gems: [], particles: [], floats: [], missiles: [], blasts: [],
     pressure: 30, meter: 0, combo: 0, maxCombo: 0, deck: [], offer: [],
+    standby: 0, standbyProg: 0, dodgeProg: 0, speedCut: 0,
+    shadowStun: 0, shadowHit: 0, shadowGone: 0, waves: [], shards: [], hitstop: 0, endDelay: 0, pendingEnd: "", draftGuard: 0, cid: 0,
     shake: 0, flash: 0, slowmo: 0, hitFlash: 0, spawnT: 1.4, gemT: 3,
     player: freshPlayer(), stats: freshStats(), roomBanner: 2.2,
   });
+  setupShadowForSeg();
+}
+
+// ---------- v2: shadow shield / core ----------
+const SHIELD_MAX = [40, 60, 80, 100];
+const CORE_MAX = 260;
+const BASE_SALVO = 3, MAX_STANDBY = 6;
+const MISSILE_DMG = 12, STANDBY_DMG = 12, AUTO_DMG = 9;
+const STUN_HIT = 1.5, STUN_BREAK = 2.0;
+function isCorePhase() { return G.seg >= SEGMENTS - 1; }
+function setupShadowForSeg() {
+  if (isCorePhase()) {
+    G.coreMax = CORE_MAX; G.coreHp = CORE_MAX;
+  } else {
+    G.shieldSeg = G.seg;
+    G.shieldMax = SHIELD_MAX[Math.min(G.seg, SHIELD_MAX.length - 1)];
+    G.shieldHp = G.shieldMax; G.shieldBroken = false; G.shieldRegen = 0;
+  }
+}
+function shadowEdge() { return -40 + (G.pressure / 100) * (PX + 80); }
+function shadowFaceX() { return Math.max(24, shadowEdge()); }
+function dmgMult() {
+  let m = 1;
+  if (has("breaker")) m *= 1.6;
+  if (has("despair") && G.pressure > 60) m *= 1.5;
+  return m;
+}
+function salvoSize() { return BASE_SALVO + (has("salvo") ? 2 : 0) + G.standby; }
+function addStun(sec) { G.shadowStun = Math.max(G.shadowStun, sec) + (has("stun") ? 0.7 : 0); }
+function speedCutOnHit() { if (has("stun")) G.speedCut = Math.min(0.4, G.speedCut + 0.06); }
+
+function shatter(cx, cy, n, big) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, sp = (big ? 380 : 220) + Math.random() * (big ? 520 : 300);
+    G.shards.push({ x: cx + (Math.random() - 0.5) * 60, y: cy + (Math.random() - 0.5) * 380, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 120,
+      rot: Math.random() * 6, vr: (Math.random() - 0.5) * 12, s: 14 + Math.random() * (big ? 40 : 24), t: 0, dur: 0.9 + Math.random() * 0.6 });
+  }
+}
+
+function damageShadow(dmg, x, y, label) {
+  if (G.shadowGone > 0 || G.endDelay > 0) return;
+  dmg = Math.round(dmg);
+  G.stats.damage += dmg;
+  G.shadowHit = 0.25;
+  explode(x, y, 1.1);
+  floatText(x + 30, y - 40, label || "轟！", "#ffd36b", 30);
+  floatText(x + 80, y + 30, "-" + dmg, "#ffb0f0", 24);
+  sfx("boom");
+  G.shake = Math.max(G.shake, 9);
+  speedCutOnHit();
+  // each impact pushes the pressure back a little
+  G.pressure = Math.max(0, G.pressure - 1.5);
+  if (isCorePhase()) {
+    G.coreHp = Math.max(0, G.coreHp - dmg);
+    addStun(STUN_HIT);
+    if (G.coreHp <= 0) destroyCore();
+  } else if (!G.shieldBroken) {
+    G.shieldHp = Math.max(0, G.shieldHp - dmg);
+    addStun(STUN_HIT);
+    if (G.shieldHp <= 0) breakShield();
+  } else {
+    addStun(STUN_HIT * 0.6);
+  }
+}
+function breakShield() {
+  G.shieldBroken = true; G.shieldRegen = 3.2;
+  G.stats.shieldBreaks++;
+  const fx = shadowFaceX();
+  shatter(fx - 40, 360, 26, false);
+  for (let i = 0; i < 4; i++) explode(fx - 20, 180 + i * 130, 2.0);
+  G.slowmo = 0.6; G.hitstop = 0.14; G.flash = 0.6; G.shake = 26;
+  G.pressure = has("breaker") ? 0 : Math.max(0, G.pressure - 40);
+  G.shadowStun = STUN_BREAK + (has("stun") ? 0.7 : 0);
+  floatText(Math.max(150, fx + 90), 250, "破盾！", "#ffe27a", 64);
+  floatText(Math.max(150, fx + 90), 320, has("breaker") ? "壓力歸零！" : "壓力大幅後退", "#f0c8ff", 30);
+  sfx("shatter");
+}
+function destroyCore() {
+  G.shadowGone = 0.01;
+  const fx = shadowFaceX();
+  shatter(fx - 60, 360, 60, true);
+  for (let i = 0; i < 6; i++) explode(fx - 30 + (i % 2) * 60, 100 + i * 100, 2.4);
+  G.slowmo = 1.2; G.hitstop = 0.2; G.flash = 1; G.shake = 34;
+  G.pressure = 0;
+  floatText(W / 2, 260, "粉碎！！", "#ffe27a", 80);
+  sfx("shatter");
+  G.endDelay = 1.6; G.pendingEnd = "counterkill";
+}
+
+function launchBackward(opts) {
+  G.missiles.push({ dir: -1, x: opts.x, y: opts.y, y0: opts.y, ty: opts.ty, vx: -(opts.speed || 1150), delay: opts.delay || 0,
+    dmg: opts.dmg, small: !!opts.small, life: 0, spin: Math.random() * 6 });
+}
+function fireAutoIntercept() {
+  const p = G.player;
+  launchBackward({ x: PX - 50, y: FLOOR_TOP - p.y - 150, ty: 200 + Math.random() * 320, dmg: AUTO_DMG * dmgMult(), small: true, speed: 1000 });
+  G.stats.autoShots++;
+  floatText(PX - 60, FLOOR_TOP - p.y - 210, "自動攔截", "#9fffd0", 22);
+  sfx("launch");
+}
+
+function burst() {
+  if (G.scene !== "run" || G.endDelay > 0) return false;
+  if (G.meter < 100) { if (G.meter > 0) floatText(PX + 40, FLOOR_TOP - 210, "反擊槽還沒滿", "#cccccc"); return false; }
+  G.meter = 0;
+  G.stats.bursts++;
+  const p = G.player;
+  const nBase = BASE_SALVO + (has("salvo") ? 2 : 0);
+  const nStand = G.standby;
+  const total = nBase + nStand;
+  const mult = dmgMult();
+  const lanes = [150, 300, 450, 230, 380, 110, 500, 270, 420, 180, 340];
+  for (let i = 0; i < total; i++) {
+    const fromStandby = i >= nBase;
+    const y0 = FLOOR_TOP - p.y - 110 - (i % 3) * 22;
+    launchBackward({ x: PX - 30 - (i % 4) * 14, y: y0, ty: lanes[i % lanes.length], delay: i * 0.07,
+      dmg: (fromStandby ? STANDBY_DMG : MISSILE_DMG) * mult, speed: 1100 + (i % 3) * 90 });
+  }
+  G.standby = 0;
+  // forward shockwave clears obstacles ahead so firing never causes an unfair crash
+  const range = has("chain") ? 1150 : 640;
+  G.waves.push({ x: PX + 40, range, maxX: PX + range, hit: new Set() });
+  G.slowmo = 0.25; G.flash = 0.3; G.shake = 14;
+  G.pressure = Math.max(0, G.pressure - 6);
+  floatText(PX + 40, FLOOR_TOP - 250, "反擊！！　" + total + " 枚回頭齊射", "#ffe27a", 40);
+  if (mult > 1.01) floatText(PX - 40, FLOOR_TOP - 300, "傷害 ×" + mult.toFixed(1), "#ffb0f0", 24);
+  sfx("burst");
+  return true;
 }
 
 function jump() {
@@ -132,20 +270,6 @@ function slideStart() {
   puff(PX - 40, FLOOR_TOP, 0.5);
 }
 function slideEnd() { if (G.player) G.player.slideHeld = false; }
-
-function burst() {
-  if (G.scene !== "run") return false;
-  if (G.meter < 100) { if (G.meter > 0) floatText(PX + 40, FLOOR_TOP - 210, "反擊槽還沒滿", "#cccccc"); return false; }
-  G.meter = 0;
-  G.stats.bursts++;
-  const big = has("blast");
-  G.missiles.push({ x: PX + 60, y: FLOOR_TOP - 90, vx: 1500, life: 0, big, hit: 0 });
-  G.slowmo = 0.22; G.flash = 0.35; G.shake = 14;
-  G.pressure = Math.max(0, G.pressure - (has("push") ? 55 : 32));
-  floatText(PX + 60, FLOOR_TOP - 230, "反擊！！", "#ffe27a", 44);
-  sfx("burst");
-  return true;
-}
 
 window.addEventListener("keydown", e => {
   const k = e.key.toLowerCase();
@@ -225,7 +349,9 @@ function openDraft() {
 function chooseCard(i) {
   if (G.scene !== "draft" || !G.offer[i]) return;
   G.deck.push(G.offer[i].id);
-  G.seg++; G.segT = 0; G.scene = "run"; G.countdown = 0.8; G.roomBanner = 2.0;
+  G.seg++; G.segT = 0;
+  setupShadowForSeg();
+  if (isCorePhase()) floatText(W / 2, 250, "黑影露出核心！", "#ff9ad8", 40); G.scene = "run"; G.countdown = 0.8; G.roomBanner = 2.0;
   G.spawnT = 1.2;
   G.obstacles = G.obstacles.filter(o => o.x > PX + 700);
   sfx("pick");
@@ -275,6 +401,10 @@ function sfx(kind) {
     else if (kind === "card") set("triangle", 500, 800, 0.2, 0.06);
     else if (kind === "pick") set("triangle", 700, 1100, 0.18, 0.07);
     else if (kind === "dodge") set("sine", 700, 900, 0.06, 0.025);
+    else if (kind === "launch") set("square", 300, 1100, 0.18, 0.05);
+    else if (kind === "stack") set("sine", 1000, 1600, 0.1, 0.05);
+    else if (kind === "shatter") set("sawtooth", 700, 40, 0.8, 0.2);
+    else if (kind === "wave") set("triangle", 500, 90, 0.4, 0.1);
   } catch (e) { /* audio optional */ }
 }
 
@@ -283,7 +413,7 @@ function mkOb(kind, x) {
   const def = OB[kind];
   const img = IMG["prop_" + kind];
   const w = img && img.height ? img.width * def.h / img.height : def.h;
-  return { kind, type: def.type, x, w, h: def.h, passed: false, dead: false, cleared: false };
+  return { kind, type: def.type, x, w, h: def.h, passed: false, dead: false, cleared: false, cid: ++G.cid };
 }
 function spawnObstacle() {
   const highChance = [0.0, 0.28, 0.36, 0.4, 0.45][G.seg] ?? 0.4;
@@ -322,10 +452,31 @@ function obstacleBox(o) {
 function overlap(a, b) { return a.l < b.r && a.r > b.l && a.t < b.b && a.b > b.t; }
 
 function addMeter(v) {
-  if (has("charge")) v *= 1.35;
+  if (has("despair") && G.pressure > 60) v *= 2;
   const was = G.meter >= 100;
   G.meter = Math.min(100, G.meter + v);
   if (!was && G.meter >= 100) { floatText(PX, FLOOR_TOP - 250, "反擊槽滿了！按 X", "#ffe27a", 30); sfx("ready"); }
+}
+
+function stackStandby() {
+  if (G.standby >= MAX_STANDBY) return;
+  G.standby++;
+  floatText(PX - 70, FLOOR_TOP - G.player.y - 200, "待發飛彈 +1", "#ffd98a", 22);
+  sfx("stack");
+}
+function onDodgeForStandby() {
+  G.standbyProg++;
+  const need = has("floatm") ? 2 : 3;
+  if (G.standbyProg >= need) { G.standbyProg -= need; stackStandby(); }
+  if (has("intercept")) {
+    G.dodgeProg++;
+    if (G.dodgeProg >= 4) { G.dodgeProg = 0; fireAutoIntercept(); }
+  }
+}
+function onGemForStandby() {
+  G.standbyProg += 0.5;
+  const need = has("floatm") ? 2 : 3;
+  if (G.standbyProg >= need) { G.standbyProg -= need; stackStandby(); }
 }
 
 function onHit(o) {
@@ -345,10 +496,22 @@ function update(dt) {
   G.t += dt;
   if (G.scene !== "run") { updateFx(dt); return; }
   if (G.countdown > 0) { G.countdown -= dt; G.player.anim += dt; updateFx(dt); return; }
+  if (G.hitstop > 0) { G.hitstop -= dt; updateFx(dt * 0.3); return; }
+  if (G.endDelay > 0) {
+    G.slowmo = Math.max(G.slowmo, 0.1);
+    G.endDelay -= dt;
+    G.player.anim += dt;
+    updateMissiles(dt * 0.3);
+    updateFx(dt);
+    if (G.endDelay <= 0) endRun(G.pendingEnd);
+    return;
+  }
   if (G.slowmo > 0) { G.slowmo -= dt; dt *= 0.25; }
   const p = G.player;
   G.speed = speedNow();
   G.segT += dt; G.stats.time += dt;
+  if (G.segT >= SEG_TIME && G.segT - dt < SEG_TIME) G.draftGuard = 1.6;
+  if (G.draftGuard > 0 && G.segT >= SEG_TIME) G.draftGuard -= dt;
   G.dist += G.speed * dt;
 
   p.anim += dt;
@@ -368,7 +531,17 @@ function update(dt) {
   if (p.hurt > 0) p.hurt -= dt;
   if (p.invuln > 0) p.invuln -= dt;
 
-  G.pressure += (2.0 + G.seg * 0.4) * dt;
+  // shadow timers
+  if (G.shadowStun > 0) G.shadowStun -= dt;
+  if (G.shadowHit > 0) G.shadowHit -= dt;
+  if (G.shieldBroken && !isCorePhase()) {
+    G.shieldRegen -= dt;
+    if (G.shieldRegen <= 0 && G.shadowStun <= 0) {
+      G.shieldBroken = false; G.shieldHp = G.shieldMax;
+      floatText(Math.max(150, shadowFaceX() + 80), 300, "護盾重新凝聚", "#d8b8ff", 24);
+    }
+  }
+  if (G.shadowStun <= 0) G.pressure += (1.4 + G.seg * 0.3) * (1 - G.speedCut) * dt;
 
   G.spawnT -= dt;
   if (G.spawnT <= 0 && G.segT < SEG_TIME - 1.5) {
@@ -395,6 +568,7 @@ function update(dt) {
       const close = o.type === "low" ? (p.y < 70) : pb.sliding;
       if (has("graze") && acting && close) { gain += 12; G.stats.grazes++; floatText(PX + 30, FLOOR_TOP - p.y - 170, "擦身！", "#9fffd0", 24); }
       addMeter(gain);
+      onDodgeForStandby();
       G.pressure = Math.max(0, G.pressure - 0.9);
       if (G.combo > 0 && G.combo % 5 === 0) floatText(PX, FLOOR_TOP - 220, "連閃 x" + G.combo, "#fff2a8", 28);
       sfx("dodge");
@@ -406,47 +580,70 @@ function update(dt) {
   for (const gm of G.gems) {
     gm.x -= G.speed * dt;
     if (!gm.got && Math.abs(gm.x - PX) < 50 && Math.abs(gm.y - (FLOOR_TOP - p.y - 80)) < 70) {
-      gm.got = true; G.stats.gems++; addMeter(9); sfx("gem");
+      gm.got = true; G.stats.gems++; addMeter(9); onGemForStandby(); sfx("gem");
       floatText(gm.x, gm.y - 30, "+反擊", "#8fffe0", 20);
     }
   }
   G.gems = G.gems.filter(gm => gm.x > -60 && !gm.got);
 
-  for (const m of G.missiles) {
-    m.life += dt;
-    m.x += m.vx * dt;
-    G.particles.push({ kind: "trail", x: m.x - 30, y: m.y + (Math.random() - 0.5) * 14, t: 0, dur: 0.35, s: m.big ? 1.3 : 1 });
-    for (const o of G.obstacles) {
-      if (o.dead) continue;
-      const inRange = m.big || (o.x - PX < 900);
-      if (o.x > PX && o.x < m.x + 40 && inRange) {
-        o.dead = true; o.cleared = true; o.fade = 0.3;
-        G.stats.cleared++;
-        explode(o.x, o.type === "low" ? FLOOR_TOP - o.h / 2 : FLOOR_TOP - HIGH_BOTTOM_GAP - o.h / 2, m.big ? 1.6 : 1.2);
-        G.shake = Math.max(G.shake, 10);
-        floatText(o.x, FLOOR_TOP - 200, "砰！", "#ffd36b", 30);
-        sfx("boom");
-        m.hit++;
-      }
-    }
-    if (m.x > W + 80) m.done = true;
-  }
-  G.missiles = G.missiles.filter(m => !m.done);
+  updateMissiles(dt);
 
   G.pressure = Math.max(0, Math.min(100, G.pressure));
   if (G.pressure >= 100) { endRun("caught"); return; }
 
   if (G.segT >= SEG_TIME) {
-    if (G.seg >= SEGMENTS - 1) { endRun("finish"); return; }
-    openDraft();
+    // let a salvo already in flight land before the stretch ends
+    if (!(G.missiles.length > 0 && G.draftGuard > 0)) {
+      if (G.seg >= SEGMENTS - 1) { endRun("finish"); return; }
+      openDraft();
+    }
   }
   updateFx(dt);
+}
+function updateMissiles(dt) {
+  for (const m of G.missiles) {
+    if (m.delay > 0) { m.delay -= dt; continue; }
+    m.life += dt;
+    m.x += m.vx * dt;
+    const k = Math.min(1, m.life / 0.35);
+    m.y = m.y0 + (m.ty - m.y0) * k + Math.sin(m.life * 18 + m.spin) * 4;
+    G.particles.push({ kind: "trail", x: m.x + 34, y: m.y + (Math.random() - 0.5) * 10, t: 0, dur: 0.35, s: m.small ? 0.7 : 1 });
+    const face = shadowFaceX();
+    if (G.shadowGone <= 0 && m.x <= face + 6) {
+      m.done = true;
+      G.stats.missileHits++;
+      damageShadow(m.dmg, face + 4, m.y, m.small ? "咚！" : "轟！");
+      G.hitstop = Math.max(G.hitstop, 0.035);
+    } else if (m.x < -80) m.done = true;
+  }
+  G.missiles = G.missiles.filter(m => !m.done);
+
+  for (const w of G.waves) {
+    w.x += 1500 * dt;
+    for (const o of G.obstacles) {
+      if (o.dead || w.hit.has(o.cid)) continue;
+      if (o.x > PX - 20 && o.x <= w.x && o.x <= w.maxX + 60) {
+        w.hit.add(o.cid);
+        o.dead = true; o.cleared = true; o.fade = 0.3;
+        G.stats.cleared++;
+        explode(o.x, o.type === "low" ? FLOOR_TOP - o.h / 2 : FLOOR_TOP - HIGH_BOTTOM_GAP - o.h / 2, 1.3);
+        G.shake = Math.max(G.shake, 10);
+        floatText(o.x, FLOOR_TOP - 200, "砰！", "#ffd36b", 30);
+        sfx("boom");
+      }
+    }
+    if (w.x > w.maxX + 80 || w.x > W + 80) w.done = true;
+  }
+  G.waves = G.waves.filter(w => !w.done);
 }
 function endRun(reason) {
   G.scene = "over"; G.overReason = reason;
   if (reason === "finish") G.flash = 0.6;
 }
 function updateFx(dt) {
+  for (const s of G.shards) { s.t += dt; s.x += s.vx * dt; s.y += s.vy * dt; s.vy += 900 * dt; s.rot += s.vr * dt; }
+  G.shards = G.shards.filter(s => s.t < s.dur);
+  if (G.shadowGone > 0) G.shadowGone += dt;
   for (const q of G.particles) q.t += dt;
   G.particles = G.particles.filter(q => q.t < q.dur);
   for (const f of G.floats) { f.t += dt; f.y -= 40 * dt; }
@@ -498,36 +695,200 @@ function drawBackground() {
 
 function drawPressureShadow() {
   const pr = G.pressure / 100;
-  const edge = -40 + pr * (PX + 80);
+  const edge = shadowEdge();
+  if (G.shadowGone > 0) {
+    // remnants fading after the core is destroyed
+    const a = Math.max(0, 0.8 - G.shadowGone * 0.6);
+    if (a > 0) { ctx.fillStyle = "rgba(40,0,50," + a + ")"; ctx.fillRect(0, 0, Math.max(0, edge + 60), H); }
+    drawShards();
+    return;
+  }
+  const core = isCorePhase() && G.scene !== "title";
+  const stunned = G.shadowStun > 0;
+  const broken = G.shieldBroken && !core;
   const grad = ctx.createLinearGradient(edge - 420, 0, edge + 60, 0);
   grad.addColorStop(0, "rgba(8,0,14,0.92)");
-  grad.addColorStop(0.75, "rgba(30,0,40,0.7)");
+  grad.addColorStop(0.75, stunned ? "rgba(40,20,60,0.62)" : "rgba(30,0,40,0.7)");
   grad.addColorStop(1, "rgba(60,0,70,0)");
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, Math.max(0, edge + 60), H);
+
+  // the wall face: a jagged purple front
+  if (edge > -20) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    for (let y = 0; y <= H; y += 24) {
+      const jag = Math.sin(y * 0.05 + G.t * (stunned ? 2 : 6)) * 10 + Math.sin(y * 0.13) * 6;
+      ctx.lineTo(edge + jag, y);
+    }
+    ctx.lineTo(0, H); ctx.closePath();
+    const wg = ctx.createLinearGradient(edge - 260, 0, edge + 10, 0);
+    wg.addColorStop(0, "rgba(20,0,30,0.55)");
+    wg.addColorStop(1, core ? "rgba(120,20,90,0.55)" : "rgba(90,40,150,0.5)");
+    ctx.fillStyle = wg; ctx.fill();
+    ctx.strokeStyle = G.shadowHit > 0 ? "#ffffff" : stunned ? "#cfc6ff" : core ? "#ff6ad0" : "#b48cff";
+    ctx.lineWidth = G.shadowHit > 0 ? 7 : 4;
+    ctx.stroke();
+    ctx.clip();
+
+    // shield hex pattern (stretches 1-4) — fades as the shield is damaged
+    if (!core) {
+      const frac = broken ? 0 : G.shieldHp / G.shieldMax;
+      ctx.globalAlpha = broken ? 0.08 : 0.18 + 0.45 * frac;
+      ctx.strokeStyle = "#d8c4ff"; ctx.lineWidth = 2;
+      const R = 34, hw = Math.sqrt(3) * R;
+      for (let row = -1; row < H / (1.5 * R) + 1; row++) {
+        for (let col = -1; col < 6; col++) {
+          const cx = edge - 20 - col * hw - (row % 2 ? hw / 2 : 0), cy = row * 1.5 * R;
+          ctx.beginPath();
+          for (let i = 0; i < 6; i++) { const a = Math.PI / 6 + i * Math.PI / 3; const x = cx + R * Math.cos(a), y = cy + R * Math.sin(a); if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); }
+          ctx.closePath(); ctx.stroke();
+        }
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // damage cracks
+    const dmgFrac = core ? 1 - G.coreHp / G.coreMax : (broken ? 1 : 1 - G.shieldHp / G.shieldMax);
+    if (dmgFrac > 0.05) {
+      ctx.strokeStyle = core ? "rgba(255,170,230," + (0.4 + 0.5 * dmgFrac) + ")" : "rgba(235,220,255," + (0.35 + 0.55 * dmgFrac) + ")";
+      ctx.lineWidth = 3;
+      const cracks = Math.ceil(dmgFrac * 7);
+      for (let c = 0; c < cracks; c++) {
+        let x = edge - 6, y = 70 + c * 88 + (c % 2) * 30;
+        ctx.beginPath(); ctx.moveTo(x, y);
+        for (let k = 0; k < 4; k++) { x -= 26 + ((c * 7 + k * 13) % 22); y += (((c + k) % 2) ? 1 : -1) * (18 + ((c * 5 + k) % 20)); ctx.lineTo(x, y); }
+        ctx.stroke();
+      }
+    }
+    if (G.shadowHit > 0) { ctx.fillStyle = "rgba(255,255,255," + (G.shadowHit * 1.6) + ")"; ctx.fillRect(0, 0, edge + 20, H); }
+    ctx.restore();
+  }
+
+  // core (stretch 5): glowing orb on the wall
+  if (core && edge > 10) {
+    const cx = Math.max(60, edge - 95), cy = 360 + Math.sin(G.t * 3) * 8;
+    const pulse = 1 + 0.08 * Math.sin(G.t * 8);
+    const frac = G.coreHp / G.coreMax;
+    ctx.save();
+    const rg = ctx.createRadialGradient(cx, cy, 6, cx, cy, 80 * pulse);
+    rg.addColorStop(0, "#fff0fb"); rg.addColorStop(0.35, frac > 0.35 ? "#ff5ac8" : "#ff3a5a"); rg.addColorStop(1, "rgba(255,60,160,0)");
+    ctx.fillStyle = rg; ctx.beginPath(); ctx.arc(cx, cy, 80 * pulse, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#ffe6f8"; ctx.beginPath(); ctx.arc(cx, cy, 22 * pulse, 0, Math.PI * 2); ctx.fill();
+    // orbiting ring shards
+    ctx.strokeStyle = "rgba(255,190,240,0.8)"; ctx.lineWidth = 3;
+    for (let i = 0; i < 3; i++) {
+      const a0 = G.t * (1.2 + i * 0.4) + i * 2;
+      ctx.beginPath(); ctx.ellipse(cx, cy, 50 + i * 8, 58 + i * 6, 0.3 * i, a0, a0 + 1.4 + frac * 2); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // chaser silhouette
   const sx = edge - 50;
   if (sx > -120) {
     ctx.save();
     ctx.globalAlpha = 0.55 + 0.35 * pr;
     ctx.fillStyle = "#050208";
-    const bob = Math.sin(G.t * 9) * 6;
+    const bob = Math.sin(G.t * (stunned ? 3 : 9)) * 6 + (stunned ? 14 : 0);
     ctx.beginPath(); ctx.ellipse(sx, FLOOR_TOP - 150 + bob, 46, 56, 0, 0, Math.PI * 2); ctx.fill();
     ctx.beginPath(); ctx.moveTo(sx - 70, FLOOR_TOP); ctx.quadraticCurveTo(sx - 60, FLOOR_TOP - 150 + bob, sx, FLOOR_TOP - 120 + bob);
     ctx.quadraticCurveTo(sx + 70, FLOOR_TOP - 150 + bob, sx + 80, FLOOR_TOP); ctx.closePath(); ctx.fill();
     ctx.strokeStyle = "#050208"; ctx.lineWidth = 16; ctx.lineCap = "round";
-    ctx.beginPath(); ctx.moveTo(sx + 30, FLOOR_TOP - 110 + bob); ctx.lineTo(sx + 110 + Math.sin(G.t * 7) * 10, FLOOR_TOP - 140 + bob); ctx.stroke();
-    ctx.fillStyle = pr > 0.7 ? "#ff4d5e" : "#c9a0ff";
-    ctx.beginPath(); ctx.ellipse(sx + 14, FLOOR_TOP - 156 + bob, 6, 3, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.ellipse(sx + 34, FLOOR_TOP - 156 + bob, 6, 3, 0, 0, Math.PI * 2); ctx.fill();
-    // purple rim so the silhouette reads against the dark rooms
+    ctx.beginPath(); ctx.moveTo(sx + 30, FLOOR_TOP - 110 + bob);
+    if (stunned) ctx.lineTo(sx + 70, FLOOR_TOP - 60 + bob); else ctx.lineTo(sx + 110 + Math.sin(G.t * 7) * 10, FLOOR_TOP - 140 + bob);
+    ctx.stroke();
+    if (stunned) {
+      ctx.strokeStyle = "#fff6b0"; ctx.lineWidth = 3;
+      for (const ex of [sx + 14, sx + 34]) {
+        const ey = FLOOR_TOP - 156 + bob;
+        ctx.beginPath(); ctx.moveTo(ex - 6, ey - 6); ctx.lineTo(ex + 6, ey + 6); ctx.moveTo(ex + 6, ey - 6); ctx.lineTo(ex - 6, ey + 6); ctx.stroke();
+      }
+    } else {
+      ctx.fillStyle = pr > 0.7 ? "#ff4d5e" : "#c9a0ff";
+      ctx.beginPath(); ctx.ellipse(sx + 14, FLOOR_TOP - 156 + bob, 6, 3, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(sx + 34, FLOOR_TOP - 156 + bob, 6, 3, 0, 0, Math.PI * 2); ctx.fill();
+    }
     ctx.globalAlpha = 0.35 + 0.4 * pr;
     ctx.strokeStyle = pr > 0.7 ? "#ff5a6a" : "#b48cff"; ctx.lineWidth = 3;
     ctx.beginPath(); ctx.ellipse(sx, FLOOR_TOP - 150 + bob, 46, 56, 0, Math.PI * 1.05, Math.PI * 1.85); ctx.stroke();
     ctx.restore();
+    if (stunned && G.scene === "run") {
+      // circling stars + label
+      for (let i = 0; i < 3; i++) {
+        const a = G.t * 5 + i * Math.PI * 2 / 3;
+        text("★", sx + Math.cos(a) * 40, FLOOR_TOP - 225 + bob + Math.sin(a) * 10, 22, "#fff1a6", "center");
+      }
+      text("硬直 " + G.shadowStun.toFixed(1) + "s", Math.max(70, sx), FLOOR_TOP - 262 + bob, 24, "#fff1a6", "center");
+    }
   }
+  drawShadowBar();
+  drawShards();
   if (pr > 0.7 && G.scene === "run") {
     ctx.fillStyle = "rgba(180,0,30," + (0.12 + 0.1 * Math.sin(G.t * 10)) + ")";
     ctx.fillRect(0, 0, W, H);
+  }
+}
+
+function drawShadowBar() {
+  if (G.scene === "title" || G.scene === "loading") return;
+  const core = isCorePhase();
+  const broken = G.shieldBroken && !core;
+  const frac = core ? G.coreHp / G.coreMax : (broken ? 0 : G.shieldHp / G.shieldMax);
+  const bw = 250, bh = 20;
+  // sits under the left HUD block; slides right only when the shadow wall pushes past it
+  const x = Math.max(16, Math.min(W - bw - 16, shadowEdge() - bw - 24));
+  const y = 160;
+  const label = core ? "黑影核心" : broken ? "護盾已破" : "黑影護盾";
+  ctx.fillStyle = "rgba(0,0,0,0.6)"; rr(x - 6, y - 30, bw + 12, 58, 8); ctx.fill();
+  text(label, x, y - 8, 20, core ? "#ff9ad8" : "#e0ccff");
+  text(core ? Math.ceil(G.coreHp) + " / " + G.coreMax : broken ? "" : Math.ceil(G.shieldHp) + " / " + G.shieldMax, x + bw, y - 8, 18, "#fff", "right");
+  ctx.fillStyle = "rgba(255,255,255,0.12)"; rr(x, y, bw, bh, 6); ctx.fill();
+  if (core) {
+    ctx.fillStyle = "#ff4fbe"; rr(x, y, Math.max(3, bw * frac), bh, 6); ctx.fill();
+  } else if (!broken) {
+    // segmented shield bar
+    const segs = G.shieldSeg + 2;
+    const gap = 4, sw = (bw - gap * (segs - 1)) / segs;
+    for (let i = 0; i < segs; i++) {
+      const fill = Math.max(0, Math.min(1, frac * segs - i));
+      ctx.fillStyle = "rgba(120,90,180,0.35)"; rr(x + i * (sw + gap), y, sw, bh, 4); ctx.fill();
+      if (fill > 0) { ctx.fillStyle = "#a98cff"; rr(x + i * (sw + gap), y, Math.max(3, sw * fill), bh, 4); ctx.fill(); }
+    }
+  }
+  ctx.strokeStyle = core ? "rgba(255,170,230,0.8)" : "rgba(220,200,255,0.7)"; ctx.lineWidth = 2; rr(x, y, bw, bh, 6); ctx.stroke();
+  if (broken) text("重新凝聚 " + Math.max(0, G.shieldRegen).toFixed(1) + "s", x + bw / 2, y + 16, 16, "#e0ccff", "center");
+}
+
+function drawShards() {
+  for (const s of G.shards) {
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, 1 - s.t / s.dur);
+    ctx.translate(s.x, s.y); ctx.rotate(s.rot);
+    ctx.fillStyle = "#6b3fa0"; ctx.strokeStyle = "#d8b8ff"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(-s.s / 2, -s.s / 3); ctx.lineTo(s.s / 2, -s.s / 2); ctx.lineTo(s.s / 3, s.s / 2); ctx.lineTo(-s.s / 3, s.s / 3); ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function drawStandby() {
+  const p = G.player;
+  const n = G.standby;
+  for (let i = 0; i < n; i++) {
+    const a = G.t * 1.8 + i * (Math.PI * 2 / Math.max(3, n));
+    const x = PX - 62 + Math.cos(a) * 46 - (i % 2) * 10;
+    const y = FLOOR_TOP - p.y - 118 + Math.sin(a) * 40 + Math.sin(G.t * 4 + i) * 4;
+    ctx.save();
+    ctx.translate(x, y); ctx.rotate(-0.15);
+    ctx.scale(0.62, 0.62);
+    ctx.shadowColor = "#ffd36b"; ctx.shadowBlur = 14;
+    ctx.fillStyle = "#fff4c2";
+    ctx.beginPath(); ctx.moveTo(-40, 0); ctx.lineTo(-10, -13); ctx.lineTo(34, -11); ctx.lineTo(34, 11); ctx.lineTo(-10, 13); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = "#ff7a3c";
+    ctx.beginPath(); ctx.moveTo(-40, 0); ctx.lineTo(-16, -9); ctx.lineTo(-16, 9); ctx.closePath(); ctx.fill();
+    ctx.restore();
   }
 }
 
@@ -596,10 +957,25 @@ function drawFx() {
     ctx.drawImage(img, q.x - s / 2, q.y - s / 2, s, s * img.height / img.width);
     ctx.globalAlpha = 1;
   }
+  for (const w of G.waves) {
+    ctx.save();
+    const reach = Math.min(1, (w.x - PX) / Math.max(1, w.maxX - PX));
+    ctx.globalAlpha = 0.85 * (1 - reach * 0.6);
+    const grd = ctx.createLinearGradient(w.x - 90, 0, w.x + 20, 0);
+    grd.addColorStop(0, "rgba(255,220,120,0)"); grd.addColorStop(1, "rgba(255,240,190,0.75)");
+    ctx.fillStyle = grd;
+    ctx.beginPath(); ctx.moveTo(w.x - 90, 120); ctx.quadraticCurveTo(w.x + 50, 360, w.x - 90, FLOOR_TOP + 10);
+    ctx.lineTo(w.x - 130, FLOOR_TOP + 10); ctx.quadraticCurveTo(w.x + 10, 360, w.x - 130, 120); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = "#fff6d0"; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.moveTo(w.x - 90, 120); ctx.quadraticCurveTo(w.x + 50, 360, w.x - 90, FLOOR_TOP + 10); ctx.stroke();
+    ctx.restore();
+  }
   for (const m of G.missiles) {
+    if (m.delay > 0.02) continue;
     ctx.save();
     ctx.translate(m.x, m.y);
-    const s = m.big ? 1.5 : 1.1;
+    if (m.dir === -1) ctx.scale(-1, 1);
+    const s = m.small ? 0.7 : 1.05;
     ctx.scale(s, s);
     ctx.shadowColor = "#ffb347"; ctx.shadowBlur = 30;
     ctx.fillStyle = "#fff4c2";
@@ -637,6 +1013,16 @@ function drawHUD(barsOnly = false) {
   rr(bx + 56, my, Math.max(4, bw * G.meter / 100), bh, 8); ctx.fill();
   ctx.strokeStyle = "rgba(255,255,255,0.5)"; rr(bx + 56, my, bw, bh, 8); ctx.stroke();
   if (ready) text("按 X 或「反擊」出手！", bx + 56 + bw + 14, my + 18, 22, "#fff1a6");
+  // standby missiles readout
+  const sy = 96;
+  text("待發", bx, sy + 16, 20, "#ffd98a");
+  const total = salvoSize();
+  for (let i = 0; i < MAX_STANDBY; i++) {
+    const x = bx + 56 + i * 30;
+    ctx.fillStyle = i < G.standby ? "#ffcf5a" : "rgba(255,255,255,0.15)";
+    ctx.beginPath(); ctx.moveTo(x + 22, sy + 9); ctx.lineTo(x + 8, sy + 1); ctx.lineTo(x, sy + 3); ctx.lineTo(x, sy + 15); ctx.lineTo(x + 8, sy + 17); ctx.closePath(); ctx.fill();
+  }
+  text("齊射 " + total + " 枚（基本 " + (BASE_SALVO + (has("salvo") ? 2 : 0)) + "＋待發 " + G.standby + "）", bx + 56 + MAX_STANDBY * 30 + 8, sy + 16, 18, "#ffe7a0");
 
   const room = ROOMS[Math.min(G.seg, ROOMS.length - 1)];
   text("第 " + (G.seg + 1) + " / " + SEGMENTS + " 段　" + room.name, W - 30, 44, 26, "#fff", "right");
@@ -676,15 +1062,17 @@ function drawTitle() {
   drawPressureShadow();
   drawImgBottom(IMG["maid_run_" + (1 + Math.floor(G.t * 10) % 6)], 300, FLOOR_TOP + 4, STAND_H * 1.25);
   text("女僕疾走", 780, 200, 84, "#fff3cf", "center");
-  text("逃掉壓力（試作原型）", 780, 256, 38, "#f0c8ff", "center");
+  text("反擊壓力（試作原型 v2）", 780, 256, 38, "#f0c8ff", "center");
   const lines = [
     "一路往前跑，靠反應跳過、滑過擋路的東西。",
-    "身後的「壓力」一直逼近；閃過障礙就能蓄滿反擊，",
-    "一發飛彈把前面的障礙全部炸開，把壓力推回去。",
-    "每一段結束時，選一張牌加入牌組，決定你怎麼逃、怎麼反擊。",
+    "閃過障礙、吃寶石會蓄滿反擊槽，身邊也會掛起「待發飛彈」。",
+    "反擊時回頭齊射飛彈，轟向身後追來的黑影；前方同時放出震波清障礙。",
+    "第 1–4 段打破黑影護盾，黑影會被炸退、停追硬直；",
+    "第 5 段黑影露出核心，把核心打爆就能「反殺通關」！",
+    "每一段結束時，選一張牌：走火力反殺，或穩穩逃出去。",
   ];
-  lines.forEach((s, i) => text(s, 780, 320 + i * 38, 24, "#eee", "center"));
-  text("空白鍵 / ↑：跳　　↓：滑行　　X：反擊（也可以點畫面按鈕）", 780, 500, 24, "#ffe7a0", "center");
+  lines.forEach((s, i) => text(s, 780, 312 + i * 36, 23, "#eee", "center"));
+  text("空白鍵 / ↑：跳　　↓：滑行　　X：反擊（也可以點畫面按鈕）", 780, 530, 24, "#ffe7a0", "center");
   if (Math.floor(G.t * 2) % 2 === 0) text("按空白鍵或點一下開始", 780, 570, 32, "#fff", "center");
   text("粗糙試作，只用來對照你腦中的畫面，不代表正式設計。", 780, 660, 18, "#b9aec4", "center");
 }
@@ -714,9 +1102,12 @@ function drawDraft() {
 function drawOver() {
   ctx.fillStyle = "rgba(5,3,10,0.78)"; ctx.fillRect(0, 0, W, H);
   const s = G.stats;
-  if (G.overReason === "finish") {
-    text("一路跑到底了！", W / 2, 170, 64, "#fff3cf", "center");
-    text("你把壓力甩在身後。", W / 2, 225, 30, "#f0c8ff", "center");
+  if (G.overReason === "counterkill") {
+    text("反殺通關！", W / 2, 160, 76, "#ffe27a", "center");
+    text("你親手把這面壓力打爆了！", W / 2, 222, 34, "#ffb0e6", "center");
+  } else if (G.overReason === "finish") {
+    text("逃出去了！", W / 2, 170, 64, "#fff3cf", "center");
+    text("你把壓力甩在身後，成功逃掉了。", W / 2, 225, 30, "#f0c8ff", "center");
   } else {
     text("被壓力追上了", W / 2, 170, 64, "#ff9aa6", "center");
     text("撐到第 " + (G.seg + 1) + " 段", W / 2, 225, 30, "#f0c8ff", "center");
@@ -724,13 +1115,14 @@ function drawOver() {
   const rows = [
     "跑了 " + Math.round(s.time) + " 秒",
     "閃過障礙 " + s.dodged + " 個　撞到 " + s.hits + " 次",
-    "反擊 " + s.bursts + " 次　炸開障礙 " + s.cleared + " 個",
-    "最高連閃 " + G.maxCombo,
+    "反擊 " + s.bursts + " 次　飛彈命中 " + s.missileHits + " 枚　震波清掉障礙 " + s.cleared + " 個",
+    "破盾 " + s.shieldBreaks + " 次　對黑影總傷害 " + s.damage + "　最高連閃 " + G.maxCombo,
+    "通關方式：" + (G.overReason === "counterkill" ? "反殺通關（打爆核心）" : G.overReason === "finish" ? "逃脫通關（撐過 5 段）" : "未通關"),
   ];
-  rows.forEach((r, i) => text(r, W / 2, 300 + i * 42, 28, "#eee", "center"));
+  rows.forEach((r, i) => text(r, W / 2, 296 + i * 42, 28, "#eee", "center"));
   const names = G.deck.map(id => CARDS.find(c => c.id === id).name);
-  text("這局牌組：" + (names.length ? names.join("、") : "（沒選牌）"), W / 2, 490, 26, "#ffe7a0", "center");
-  text("哪一種逃法、哪一種反擊，最接近你想要的感覺？", W / 2, 545, 24, "#ddd", "center");
+  text("這局牌組：" + (names.length ? names.join("、") : "（沒選牌）"), W / 2, 500, 26, "#ffe7a0", "center");
+  text("哪一種逃法、哪一種反擊，最接近你想要的感覺？", W / 2, 550, 24, "#ddd", "center");
   if (Math.floor(G.t * 2) % 2 === 0) text("按空白鍵或點一下再跑一次", W / 2, 620, 30, "#fff", "center");
 }
 
@@ -747,6 +1139,7 @@ function render() {
   drawGems();
   drawObstacles();
   drawPressureShadow();
+  drawStandby();
   drawPlayer();
   drawFx();
   if (G.flash > 0) { ctx.fillStyle = "rgba(255,240,200," + (G.flash * 0.8) + ")"; ctx.fillRect(-20, -20, W + 40, H + 40); }
@@ -796,6 +1189,7 @@ fit();
 
 window.__proto = {
   G, startRun, jump, slideStart, slideEnd, burst, chooseCard, openDraft, mkOb,
+  salvoSize, setupShadowForSeg,
   snapshot() {
     const p = G.player || {};
     return {
@@ -803,7 +1197,11 @@ window.__proto = {
       y: +(p.y || 0).toFixed(1), onGround: p.onGround, sliding: +(p.sliding || 0).toFixed(2),
       pressure: +G.pressure.toFixed(1), meter: +G.meter.toFixed(1), deck: [...G.deck], offer: G.offer.map(c => c.id),
       obstacles: G.obstacles.filter(o => !o.dead).map(o => ({ kind: o.kind, type: o.type, x: Math.round(o.x) })),
-      missiles: G.missiles.length, stats: G.stats ? { ...G.stats } : null, overReason: G.overReason, countdown: +G.countdown.toFixed(2),
+      missiles: G.missiles.length, missileXs: G.missiles.map(m => Math.round(m.x)), waves: G.waves.length,
+      standby: G.standby, standbyProg: G.standbyProg, shadowStun: +G.shadowStun.toFixed(2), speedCut: +G.speedCut.toFixed(2),
+      shieldHp: Math.round(G.shieldHp), shieldMax: G.shieldMax, shieldBroken: G.shieldBroken, coreHp: Math.round(G.coreHp), coreMax: G.coreMax,
+      shadowEdge: Math.round(shadowEdge()), endDelay: +G.endDelay.toFixed(2),
+      stats: G.stats ? { ...G.stats } : null, overReason: G.overReason, countdown: +G.countdown.toFixed(2),
     };
   },
 };
