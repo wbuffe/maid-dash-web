@@ -1,32 +1,63 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-Hant">
 	<head>
 		<meta charset="utf-8">
 		<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0">
 		<title>Maid Dash</title>
 		<style>
-html, body, #canvas {
+/* Maid Dash pixel-test web shell (Godot 4.4.1, html/canvas_resize_policy = 0).
+   The shell owns the canvas CSS size and backing store and shows a centered 16:9 game frame. */
+html, body {
 	margin: 0;
 	padding: 0;
 	border: 0;
+	height: 100%;
+	overflow: hidden;
+	overscroll-behavior: none;
+	touch-action: none;
+	background-color: #0e0f14;
+	color: #f3ece3;
+	font-family: 'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', 'Noto Sans', Arial, sans-serif;
 }
 
-body {
-	color: white;
-	background-color: black;
+#app {
+	position: fixed;
+	inset: 0;
+	background-color: #0e0f14;
 	overflow: hidden;
-	touch-action: none;
+}
+
+#stage {
+	position: absolute;
+	left: 0;
+	top: 0;
+	overflow: hidden;
+	background-color: #000;
+	border-radius: 10px;
+	box-shadow: 0 0 0 1px rgba(196, 165, 116, 0.45), 0 14px 50px rgba(0, 0, 0, 0.65);
+}
+
+#stage.fullscreen {
+	border-radius: 0;
+	box-shadow: none;
+	background-color: #0e0f14;
 }
 
 #canvas {
 	display: block;
+	position: absolute;
+	left: 0;
+	top: 0;
+	margin: 0;
+	padding: 0;
+	border: 0;
 }
 
 #canvas:focus {
 	outline: none;
 }
 
-#status, #status-splash, #status-progress {
+#status, #status-splash, #status-progress, #status-percent {
 	position: absolute;
 	left: 0;
 	right: 0;
@@ -62,11 +93,7 @@ body {
 	object-fit: contain;
 }
 
-#status-splash.use-filter--false {
-	image-rendering: pixelated;
-}
-
-#status-progress, #status-notice {
+#status-progress, #status-percent, #status-notice {
 	display: none;
 }
 
@@ -76,18 +103,74 @@ body {
 	margin: 0 auto;
 }
 
+#status-percent {
+	bottom: calc(10% + 22px);
+	text-align: center;
+	font-size: 15px;
+	letter-spacing: 0.08em;
+	color: #f3ece3;
+}
+
 #status-notice {
 	background-color: #5b3943;
 	border-radius: 0.5rem;
 	border: 1px solid #9b3943;
 	color: #e0e0e0;
-	font-family: 'Noto Sans', 'Droid Sans', Arial, sans-serif;
 	line-height: 1.3;
 	margin: 0 2rem;
-	overflow: hidden;
 	padding: 1rem;
 	text-align: center;
 	z-index: 1;
+}
+
+#toolbar {
+	position: absolute;
+	display: flex;
+	gap: 6px;
+	align-items: center;
+	justify-content: center;
+	z-index: 5;
+	-webkit-user-select: none;
+	user-select: none;
+}
+
+#toolbar button {
+	min-width: 84px;
+	height: 30px;
+	padding: 0 10px;
+	border: 1px solid rgba(196, 165, 116, 0.55);
+	border-radius: 7px;
+	background: rgba(28, 22, 20, 0.9);
+	color: #f3ece3;
+	font: 600 13px/1 'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', sans-serif;
+	cursor: pointer;
+}
+
+#toolbar button:hover {
+	background: #2a211c;
+	color: #f6e7c1;
+}
+
+#toolbar button[aria-pressed="true"] {
+	background: rgba(243, 236, 227, 0.92);
+	color: #0e0f14;
+	border-color: #f3ece3;
+}
+
+#toolbar.compact button {
+	min-width: 64px;
+	height: 24px;
+	font-size: 11px;
+	padding: 0 6px;
+}
+
+/* In fullscreen the toolbar floats at the bottom and fades unless hovered. */
+#toolbar.overlay {
+	opacity: 0.25;
+	transition: opacity 0.15s;
+}
+#toolbar.overlay:hover {
+	opacity: 1;
 }
 		</style>
 		<link id="-gd-engine-icon" rel="icon" type="image/png" href="index.icon.png" />
@@ -95,121 +178,243 @@ body {
 
 	</head>
 	<body>
-		<canvas id="canvas">
-			Your browser does not support the canvas tag.
-		</canvas>
-
-		<noscript>
-			Your browser does not support JavaScript.
-		</noscript>
-
-		<div id="status">
-			<img id="status-splash" class="show-image--true fullsize--true use-filter--true" src="index.png" alt="">
-			<progress id="status-progress"></progress>
-			<div id="status-notice"></div>
+		<div id="app">
+			<div id="stage">
+				<canvas id="canvas" tabindex="0">
+					Your browser does not support the canvas tag.
+				</canvas>
+				<div id="status">
+					<img id="status-splash" class="show-image--true fullsize--true use-filter--true" src="index.png" alt="">
+					<div id="status-percent" aria-live="polite">載入中 0%</div>
+					<progress id="status-progress" value="0" max="100"></progress>
+					<div id="status-notice"></div>
+				</div>
+			</div>
+			<div id="toolbar" role="group" aria-label="畫面大小">
+				<button type="button" data-preset="1280x720" aria-pressed="true">1280×720</button>
+				<button type="button" data-preset="1600x900" aria-pressed="false">1600×900</button>
+				<button type="button" data-preset="1920x1080" aria-pressed="false">1920×1080</button>
+				<button type="button" data-preset="fullscreen" aria-pressed="false">全螢幕</button>
+			</div>
 		</div>
+
+		<noscript>Your browser does not support JavaScript.</noscript>
 
 		<script src="index.js"></script>
 		<script>
-const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":40562672,"index.wasm":43699190},"focusCanvas":true,"gdextensionLibs":[]};
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":0,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":40567264,"index.wasm":43699190},"focusCanvas":true,"gdextensionLibs":[]};
 const GODOT_THREADS_ENABLED = false;
 const engine = new Engine(GODOT_CONFIG);
 
 (function () {
+	'use strict';
+
+	const ASPECT = 16 / 9;
+	const PRESETS = {
+		'1280x720': [1280, 720],
+		'1600x900': [1600, 900],
+		'1920x1080': [1920, 1080],
+	};
+	const STORAGE_KEY = 'maiddash.pixel.window';
+	const MAX_DPR = 2;
+	const TOOLBAR_H = 38;
+	const GAP = 10;
+
+	const stage = document.getElementById('stage');
+	const canvas = document.getElementById('canvas');
+	const toolbar = document.getElementById('toolbar');
+	const buttons = Array.prototype.slice.call(toolbar.querySelectorAll('button'));
+
+	let memoryValue = null;
+	function loadPreset() {
+		let raw = memoryValue;
+		try { raw = window.localStorage.getItem(STORAGE_KEY); } catch (e) { raw = memoryValue; }
+		return PRESETS[raw] ? raw : '1280x720';
+	}
+	function savePreset() {
+		memoryValue = preset;
+		try { window.localStorage.setItem(STORAGE_KEY, preset); } catch (e) { /* memory only */ }
+	}
+	let preset = loadPreset();
+
+	function fullscreenElement() {
+		return document.fullscreenElement || document.webkitFullscreenElement || null;
+	}
+	function isFullscreen() {
+		return fullscreenElement() === stage;
+	}
+
+	function layout() {
+		const winW = Math.max(1, window.innerWidth);
+		const winH = Math.max(1, window.innerHeight);
+		const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+		const fs = isFullscreen();
+		const compact = winH < 520 || winW < 700;
+		toolbar.classList.toggle('compact', compact);
+		toolbar.classList.toggle('overlay', fs);
+		const tbH = compact ? 30 : TOOLBAR_H;
+
+		let stageW, stageH, stageL, stageT, canvasW, canvasH;
+		if (fs) {
+			stageW = winW; stageH = winH; stageL = 0; stageT = 0;
+			// Largest 16:9 rect inside the fullscreen stage.
+			if (winW / winH > ASPECT) { canvasH = winH; canvasW = winH * ASPECT; }
+			else { canvasW = winW; canvasH = winW / ASPECT; }
+		} else {
+			const p = PRESETS[preset];
+			const availW = winW * 0.96;
+			const availH = winH * 0.86;
+			// Fit the preset into the available area, keeping exact 16:9 (also fits small/mobile screens).
+			const k = Math.min(1, availW / p[0], availH / p[1]);
+			canvasW = p[0] * k;
+			canvasH = p[1] * k;
+			stageW = canvasW; stageH = canvasH;
+			// Group (stage + gap + toolbar) centered vertically; toolbar goes below the frame,
+			// or overlays the bottom if there is no room under it.
+			const groupH = stageH + GAP + tbH;
+			if (groupH <= winH) {
+				stageT = (winH - groupH) / 2;
+			} else {
+				stageT = Math.max(0, (winH - stageH) / 2);
+			}
+			stageL = (winW - stageW) / 2;
+		}
+		canvasW = Math.max(1, Math.round(canvasW));
+		canvasH = Math.max(1, Math.round(canvasH));
+		stageW = Math.round(stageW); stageH = Math.round(stageH);
+		stageL = Math.round(stageL); stageT = Math.round(stageT);
+
+		stage.style.left = stageL + 'px';
+		stage.style.top = stageT + 'px';
+		stage.style.width = stageW + 'px';
+		stage.style.height = stageH + 'px';
+		stage.classList.toggle('fullscreen', fs);
+		const cl = Math.round((stageW - canvasW) / 2);
+		const ct = Math.round((stageH - canvasH) / 2);
+		canvas.style.left = cl + 'px';
+		canvas.style.top = ct + 'px';
+		canvas.style.width = canvasW + 'px';
+		canvas.style.height = canvasH + 'px';
+		const backW = Math.max(1, Math.round(canvasW * dpr));
+		const backH = Math.max(1, Math.round(canvasH * dpr));
+		if (canvas.width !== backW) { canvas.width = backW; }
+		if (canvas.height !== backH) { canvas.height = backH; }
+
+		const tbW = toolbar.offsetWidth || 360;
+		let tbT = stageT + stageH + GAP;
+		if (!fs && tbT + tbH > winH) { tbT = Math.max(0, winH - tbH - 2); }
+		if (fs) { tbT = winH - tbH - 8; }
+		toolbar.style.left = Math.round((winW - tbW) / 2) + 'px';
+		toolbar.style.top = Math.round(tbT) + 'px';
+
+		buttons.forEach(function (b) {
+			const key = b.getAttribute('data-preset');
+			const on = key === 'fullscreen' ? fs : (!fs && key === preset);
+			b.setAttribute('aria-pressed', String(on));
+			if (key === 'fullscreen') { b.textContent = fs ? '離開全螢幕' : '全螢幕'; }
+		});
+		window.__maidDashView = { preset: preset, fullscreen: fs, canvasW: canvasW, canvasH: canvasH, stageL: stageL, stageT: stageT };
+	}
+
+	function setPreset(p) {
+		if (!PRESETS[p]) { return; }
+		preset = p;
+		savePreset();
+		if (isFullscreen()) { exitFullscreen(); }
+		layout();
+	}
+
+	function requestFullscreen() {
+		const req = stage.requestFullscreen || stage.webkitRequestFullscreen;
+		if (!req) { return; }
+		try {
+			const r = req.call(stage);
+			if (r && r.catch) { r.catch(function () {}); }
+		} catch (e) { /* ignore */ }
+	}
+	function exitFullscreen() {
+		const ex = document.exitFullscreen || document.webkitExitFullscreen;
+		if (!ex) { return; }
+		try {
+			const r = ex.call(document);
+			if (r && r.catch) { r.catch(function () {}); }
+		} catch (e) { /* ignore */ }
+	}
+	function toggleFullscreen() {
+		if (isFullscreen()) { exitFullscreen(); } else { requestFullscreen(); }
+	}
+	window.maidDashToggleFullscreen = toggleFullscreen;
+	window.maidDashSetView = setPreset;
+
+	buttons.forEach(function (b) {
+		b.addEventListener('mousedown', function (e) { e.preventDefault(); });
+		b.addEventListener('click', function () {
+			const key = b.getAttribute('data-preset');
+			if (key === 'fullscreen') { toggleFullscreen(); } else { setPreset(key); }
+			canvas.focus();
+		});
+	});
+
+	function onFsChange() {
+		layout();
+		window.setTimeout(layout, 150);
+		canvas.focus();
+	}
+	window.addEventListener('resize', layout);
+	document.addEventListener('fullscreenchange', onFsChange);
+	document.addEventListener('webkitfullscreenchange', onFsChange);
+	layout(); // before engine.startGame so the canvas is never 300x150
+
+	// ---- loading UI ----
 	const statusOverlay = document.getElementById('status');
 	const statusProgress = document.getElementById('status-progress');
+	const statusPercent = document.getElementById('status-percent');
 	const statusNotice = document.getElementById('status-notice');
-
 	let initializing = true;
 	let statusMode = '';
+	let shownPercent = 0;
 
 	function setStatusMode(mode) {
-		if (statusMode === mode || !initializing) {
-			return;
-		}
+		if (statusMode === mode || !initializing) { return; }
 		if (mode === 'hidden') {
 			statusOverlay.remove();
 			initializing = false;
+			document.body.classList.add('ready');
+			layout();
 			return;
 		}
 		statusOverlay.style.visibility = 'visible';
 		statusProgress.style.display = mode === 'progress' ? 'block' : 'none';
+		statusPercent.style.display = mode === 'progress' ? 'block' : 'none';
 		statusNotice.style.display = mode === 'notice' ? 'block' : 'none';
 		statusMode = mode;
 	}
-
-	function setStatusNotice(text) {
-		while (statusNotice.lastChild) {
-			statusNotice.removeChild(statusNotice.lastChild);
-		}
-		const lines = text.split('\n');
-		lines.forEach((line) => {
-			statusNotice.appendChild(document.createTextNode(line));
-			statusNotice.appendChild(document.createElement('br'));
-		});
+	function setPercent(value) {
+		const percent = Math.max(shownPercent, Math.min(100, Math.floor(value)));
+		shownPercent = percent;
+		statusProgress.value = percent;
+		statusPercent.textContent = '載入中 ' + percent + '%';
 	}
-
 	function displayFailureNotice(err) {
 		console.error(err);
-		if (err instanceof Error) {
-			setStatusNotice(err.message);
-		} else if (typeof err === 'string') {
-			setStatusNotice(err);
-		} else {
-			setStatusNotice('An unknown error occurred.');
-		}
+		if (err instanceof Error) { statusNotice.textContent = err.message; }
+		else { statusNotice.textContent = String(err); }
 		setStatusMode('notice');
 		initializing = false;
 	}
 
-	const missing = Engine.getMissingFeatures({
-		threads: GODOT_THREADS_ENABLED,
-	});
-
+	const missing = Engine.getMissingFeatures({ threads: GODOT_THREADS_ENABLED });
 	if (missing.length !== 0) {
-		if (GODOT_CONFIG['serviceWorker'] && GODOT_CONFIG['ensureCrossOriginIsolationHeaders'] && 'serviceWorker' in navigator) {
-			let serviceWorkerRegistrationPromise;
-			try {
-				serviceWorkerRegistrationPromise = navigator.serviceWorker.getRegistration();
-			} catch (err) {
-				serviceWorkerRegistrationPromise = Promise.reject(new Error('Service worker registration failed.'));
-			}
-			// There's a chance that installing the service worker would fix the issue
-			Promise.race([
-				serviceWorkerRegistrationPromise.then((registration) => {
-					if (registration != null) {
-						return Promise.reject(new Error('Service worker already exists.'));
-					}
-					return registration;
-				}).then(() => engine.installServiceWorker()),
-				// For some reason, `getRegistration()` can stall
-				new Promise((resolve) => {
-					setTimeout(() => resolve(), 2000);
-				}),
-			]).then(() => {
-				// Reload if there was no error.
-				window.location.reload();
-			}).catch((err) => {
-				console.error('Error while registering service worker:', err);
-			});
-		} else {
-			// Display the message as usual
-			const missingMsg = 'Error\nThe following features required to run Godot projects on the Web are missing:\n';
-			displayFailureNotice(missingMsg + missing.join('\n'));
-		}
+		displayFailureNotice('Error\nThe following features required to run Godot projects on the Web are missing:\n' + missing.join('\n'));
 	} else {
 		setStatusMode('progress');
+		setPercent(0);
 		engine.startGame({
-			'onProgress': function (current, total) {
-				if (current > 0 && total > 0) {
-					statusProgress.value = current;
-					statusProgress.max = total;
-				} else {
-					statusProgress.removeAttribute('value');
-					statusProgress.removeAttribute('max');
-				}
+			onProgress: function (current, total) {
+				if (current > 0 && total > 0) { setPercent(current / total * 100); }
 			},
-		}).then(() => {
+		}).then(function () {
+			setPercent(100);
 			setStatusMode('hidden');
 		}, displayFailureNotice);
 	}
